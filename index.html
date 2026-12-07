@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tetris Battle</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <style>
+      :root {
+        --bg: #020617;
+        --fg: #e5e7eb;
+        --mut: #94a3b8;
+        --btn: #7c3aed;
+        box-sizing: border-box;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme='dark']) {
+          --bg: #e2e8f0;
+          --fg: #0f172a;
+          --mut: #475569;
+        }
+      }
+      :root[data-theme='light'] {
+        --bg: #e2e8f0;
+        --fg: #0f172a;
+        --mut: #475569;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px system-ui,
+          sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        padding: 16px;
+      }
+      canvas {
+        max-width: 100%;
+        height: auto;
+        border-radius: 12px;
+        background: #020617;
+      }
+      button,
+      select {
+        font: inherit;
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 0;
+      }
+      button {
+        background: var(--btn);
+        color: #fff;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      p {
+        color: var(--mut);
+        margin: 0;
+        text-align: center;
+        max-width: 780px;
+        line-height: 1.6;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 style="margin: 0">Tetris Battle</h1>
+    <canvas id="c"></canvas>
+    <div>
+      <button id="s">Start</button>
+      <select id="d">
+        <option value="1.2">Easy</option>
+        <option value="0.8" selected>Normal</option>
+        <option value="0.45">Hard</option>
+      </select>
+    </div>
+    <p>
+      ← → move · ↓ soft drop · ↑/X rotate · Z rotate ccw · Space hard drop · C hold<br />Clear lines
+      to send garbage. T-spins and back-to-back hit harder. The red bar shows incoming garbage;
+      clearing lines cancels it.
+    </p>
+    <script>
+      const W = 10,
+        H = 22,
+        VIS = 2,
+        C = 24;
+      const COL = {
+        I: '#22d3ee',
+        O: '#facc15',
+        T: '#a855f7',
+        S: '#4ade80',
+        Z: '#f87171',
+        J: '#60a5fa',
+        L: '#fb923c',
+        G: '#6b7280',
+      };
+      const SH = {
+        I: [
+          [0, 0, 0, 0],
+          [1, 1, 1, 1],
+          [0, 0, 0, 0],
+          [0, 0, 0, 0],
+        ],
+        O: [
+          [1, 1],
+          [1, 1],
+        ],
+        T: [
+          [0, 1, 0],
+          [1, 1, 1],
+          [0, 0, 0],
+        ],
+        S: [
+          [0, 1, 1],
+          [1, 1, 0],
+          [0, 0, 0],
+        ],
+        Z: [
+          [1, 1, 0],
+          [0, 1, 1],
+          [0, 0, 0],
+        ],
+        J: [
+          [1, 0, 0],
+          [1, 1, 1],
+          [0, 0, 0],
+        ],
+        L: [
+          [0, 0, 1],
+          [1, 1, 1],
+          [0, 0, 0],
+        ],
+      };
+      const rot = (m) => m[0].map((_, i) => m.map((r) => r[i]).reverse());
+      const SHAPES = {};
+      for (const t in SH) {
+        let m = SH[t];
+        SHAPES[t] = [m];
+        for (let i = 1; i < 4; i++) SHAPES[t][i] = m = rot(m);
+      }
+      // SRS kick tables (x,y pairs, y up)
+      const K1 = {
+        '01': [0, 0, -1, 0, -1, 1, 0, -2, -1, -2],
+        10: [0, 0, 1, 0, 1, -1, 0, 2, 1, 2],
+        12: [0, 0, 1, 0, 1, -1, 0, 2, 1, 2],
+        21: [0, 0, -1, 0, -1, 1, 0, -2, -1, -2],
+        23: [0, 0, 1, 0, 1, 1, 0, -2, 1, -2],
+        32: [0, 0, -1, 0, -1, -1, 0, 2, -1, 2],
+        30: [0, 0, -1, 0, -1, -1, 0, 2, -1, 2],
+        '03': [0, 0, 1, 0, 1, 1, 0, -2, 1, -2],
+      };
+      const K2 = {
+        '01': [0, 0, -2, 0, 1, 0, -2, -1, 1, 2],
+        10: [0, 0, 2, 0, -1, 0, 2, 1, -1, -2],
+        12: [0, 0, -1, 0, 2, 0, -1, 2, 2, -1],
+        21: [0, 0, 1, 0, -2, 0, 1, -2, -2, 1],
+        23: [0, 0, 2, 0, -1, 0, 2, 1, -1, -2],
+        32: [0, 0, -2, 0, 1, 0, -2, -1, 1, 2],
+        30: [0, 0, 1, 0, -2, 0, 1, -2, -2, 1],
+        '03': [0, 0, -1, 0, 2, 0, -1, 2, 2, -1],
+      };
+      const COMBO = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5];
+
+      class Game {
+        constructor() {
+          this.b = Array.from({ length: H }, () => Array(W).fill(0));
+          this.bag = [];
+          this.q = [];
+          this.hold = null;
+          this.canHold = true;
+          this.combo = -1;
+          this.b2b = false;
+          this.incoming = [];
+          this.dead = false;
+          this.grav = 0;
+          this.lock = 0;
+          this.resets = 0;
+          this.t = 0;
+          this.msg = '';
+          this.msgT = 0;
+          this.sent = 0;
+          this.spawn();
+        }
+        fill() {
+          while (this.q.length < 7) {
+            if (!this.bag.length) {
+              this.bag = 'IOTSZJL'.split('');
+              for (let i = 6; i > 0; i--) {
+                const j = (Math.random() * (i + 1)) | 0;
+                [this.bag[i], this.bag[j]] = [this.bag[j], this.bag[i]];
+              }
+            }
+            this.q.push(this.bag.pop());
+          }
+        }
+        spawn(t) {
+          this.fill();
+          t = t || this.q.shift();
+          this.fill();
+          this.p = { t, r: 0, x: t === 'O' ? 4 : 3, y: t === 'I' ? 0 : 1, spin: 0, kick: 0 };
+          this.lock = 0;
+          this.resets = 0;
+          this.grav = 0;
+          if (!this.ok(t, 0, this.p.x, this.p.y)) this.dead = true;
+        }
+        ok(t, r, x, y) {
+          const m = SHAPES[t][r];
+          for (let i = 0; i < m.length; i++)
+            for (let j = 0; j < m.length; j++)
+              if (m[i][j]) {
+                const X = x + j,
+                  Y = y + i;
+                if (X < 0 || X >= W || Y >= H || (Y >= 0 && this.b[Y][X])) return false;
+              }
+          return true;
+        }
+        reset() {
+          if (this.resets < 15) {
+            this.lock = 0;
+            this.resets++;
+          }
+        }
+        move(d) {
+          const p = this.p;
+          if (this.ok(p.t, p.r, p.x + d, p.y)) {
+            p.x += d;
+            p.spin = 0;
+            this.reset();
+            return true;
+          }
+        }
+        rotate(d) {
+          const p = this.p;
+          if (p.t === 'O') return;
+          const n = (p.r + d + 4) % 4,
+            k = (p.t === 'I' ? K2 : K1)[p.r + '' + n];
+          for (let i = 0; i < 5; i++) {
+            const x = p.x + k[i * 2],
+              y = p.y - k[i * 2 + 1];
+            if (this.ok(p.t, n, x, y)) {
+              p.r = n;
+              p.x = x;
+              p.y = y;
+              p.spin = 1;
+              p.kick = i;
+              this.reset();
+              return true;
+            }
+          }
+        }
+        drop1() {
+          const p = this.p;
+          if (this.ok(p.t, p.r, p.x, p.y + 1)) {
+            p.y++;
+            p.spin = 0;
+            return true;
+          }
+        }
+        ghostY() {
+          let y = this.p.y;
+          while (this.ok(this.p.t, this.p.r, this.p.x, y + 1)) y++;
+          return y;
+        }
+        hardDrop() {
+          if (this.dead) return 0;
+          const y = this.ghostY();
+          if (y !== this.p.y) {
+            this.p.y = y;
+            this.p.spin = 0;
+          }
+          return this.place();
+        }
+        doHold() {
+          if (!this.canHold || this.dead) return;
+          const t = this.p.t;
+          this.spawn(this.hold);
+          this.hold = t;
+          this.canHold = false;
+        }
+        // lock piece, detect T-spin, clear lines, return garbage to send
+        place() {
+          const p = this.p,
+            m = SHAPES[p.t][p.r];
+          let spin = 0;
+          if (p.t === 'T' && p.spin) {
+            // 3-corner rule; mini if front corners not both filled (unless last kick)
+            const o = (x, y) => (x < 0 || x >= W || y >= H || (y >= 0 && this.b[y][x]) ? 1 : 0);
+            const c = [o(p.x, p.y), o(p.x + 2, p.y), o(p.x + 2, p.y + 2), o(p.x, p.y + 2)];
+            if (c[0] + c[1] + c[2] + c[3] >= 3) {
+              const f = [
+                [0, 1],
+                [1, 2],
+                [2, 3],
+                [3, 0],
+              ][p.r];
+              spin = c[f[0]] + c[f[1]] === 2 || p.kick === 4 ? 2 : 1;
+            }
+          }
+          m.forEach((row, i) =>
+            row.forEach((v, j) => {
+              if (v && p.y + i >= 0) this.b[p.y + i][p.x + j] = p.t;
+            }),
+          );
+          let n = 0;
+          this.b = this.b.filter((r) => {
+            const f = r.every((c) => c);
+            if (f) n++;
+            return !f;
+          });
+          while (this.b.length < H) this.b.unshift(Array(W).fill(0));
+          let a = 0,
+            txt = '';
+          if (n) {
+            this.combo++;
+            const hard = n === 4 || spin;
+            a = spin === 2 ? [0, 2, 4, 6][n] : spin === 1 ? [0, 0, 1, 2][n] : [0, 0, 1, 2, 4][n];
+            if (hard) {
+              if (this.b2b) a++;
+              this.b2b = true;
+            } else this.b2b = false;
+            a += COMBO[Math.min(this.combo, COMBO.length - 1)];
+            const pc = this.b.every((r) => r.every((c) => !c));
+            if (pc) a += 10;
+            txt =
+              (spin ? 'T-SPIN' + (spin === 1 ? ' MINI ' : ' ') : '') +
+              ['', 'SINGLE', 'DOUBLE', 'TRIPLE', 'TETRIS'][n] +
+              (pc ? '\nPERFECT CLEAR' : '') +
+              (this.b2b && hard && a > 0 && this.lastB2b ? '\nBACK-TO-BACK' : '') +
+              (this.combo > 0 ? '\n' + this.combo + ' COMBO' : '');
+            this.lastB2b = hard;
+            while (a > 0 && this.incoming.length) {
+              if (this.incoming[0] <= a) a -= this.incoming.shift();
+              else {
+                this.incoming[0] -= a;
+                a = 0;
+              }
+            }
+          } else {
+            this.combo = -1;
+            if (spin) txt = 'T-SPIN';
+            this.rise();
+          }
+          this.sent += a;
+          if (txt) {
+            this.msg = txt;
+            this.msgT = 1.6;
+          }
+          this.canHold = true;
+          this.spawn();
+          return a;
+        }
+        rise() {
+          let n = 0;
+          while (this.incoming.length && n < 8) {
+            let k = this.incoming.shift();
+            const take = Math.min(k, 8 - n);
+            if (k > take) this.incoming.unshift(k - take);
+            n += take;
+            const h = (Math.random() * W) | 0;
+            for (let i = 0; i < take; i++) {
+              this.b.shift();
+              const r = Array(W).fill('G');
+              r[h] = 0;
+              this.b.push(r);
+            }
+          }
+        }
+        update(dt, soft) {
+          if (this.dead) return 0;
+          this.msgT -= dt;
+          this.t += dt;
+          this.grav += dt * (soft ? 30 : 1.2 * (1 + this.t / 40));
+          while (this.grav >= 1) {
+            this.grav--;
+            if (!this.drop1()) {
+              this.grav = 0;
+              break;
+            }
+          }
+          const p = this.p;
+          if (this.ok(p.t, p.r, p.x, p.y + 1)) {
+            this.lock = 0;
+            return 0;
+          }
+          this.lock += dt;
+          return this.lock > 0.5 ? this.place() : 0;
+        }
+      }
+
+      // Simple heuristic AI: best placement by height/holes/bumpiness/lines
+      function aiMove(g) {
+        const t = g.p.t;
+        let best = null,
+          bs = -1e9;
+        for (let r = 0; r < 4; r++)
+          for (let x = -2; x < W; x++) {
+            if (!g.ok(t, r, x, 0)) continue;
+            let y = 0;
+            while (g.ok(t, r, x, y + 1)) y++;
+            const b = g.b.map((a) => a.slice());
+            SHAPES[t][r].forEach((row, i) =>
+              row.forEach((v, j) => {
+                if (v && y + i >= 0) b[y + i][x + j] = 1;
+              }),
+            );
+            let lines = 0;
+            const k = b.filter((a) => {
+              const f = a.every((c) => c);
+              if (f) lines++;
+              return !f;
+            });
+            while (k.length < H) k.unshift(Array(W).fill(0));
+            let agg = 0,
+              holes = 0,
+              bump = 0,
+              prev = -1;
+            for (let c = 0; c < W; c++) {
+              let h = 0;
+              for (let rr = 0; rr < H; rr++)
+                if (k[rr][c]) {
+                  h = H - rr;
+                  for (let q = rr + 1; q < H; q++) if (!k[q][c]) holes++;
+                  break;
+                }
+              agg += h;
+              if (prev >= 0) bump += Math.abs(h - prev);
+              prev = h;
+            }
+            const s =
+              -0.5 * agg +
+              (lines === 4 ? 8 : lines * 0.8) -
+              0.9 * holes -
+              0.2 * bump +
+              Math.random() * 0.4;
+            if (s > bs) {
+              bs = s;
+              best = { r, x, y };
+            }
+          }
+        if (!best) {
+          g.dead = true;
+          return 0;
+        }
+        Object.assign(g.p, best, { spin: 0 });
+        return g.place();
+      }
+
+      function cell(ctx, x, y, c, a = 1) {
+        ctx.globalAlpha = a;
+        ctx.fillStyle = c;
+        ctx.fillRect(x + 1, y + 1, C - 2, C - 2);
+        ctx.fillStyle = 'rgba(255,255,255,.25)';
+        ctx.fillRect(x + 1, y + 1, C - 2, 4);
+        ctx.globalAlpha = 1;
+      }
+      function mini(ctx, t, x, y) {
+        ctx.fillStyle = COL[t];
+        SHAPES[t][0].forEach((r, i) =>
+          r.forEach((v, j) => v && ctx.fillRect(x + j * 11, y + i * 11, 10, 10)),
+        );
+      }
+      function drawPlayer(ctx, g, ox, name) {
+        const bx = ox + 80,
+          by = 30,
+          bh = (H - VIS) * C;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#e5e7eb';
+        ctx.font = 'bold 14px system-ui';
+        ctx.fillText(name, bx, 20);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(bx, by, W * C, bh);
+        ctx.strokeStyle = '#1e293b';
+        ctx.beginPath();
+        for (let i = 1; i < W; i++) {
+          ctx.moveTo(bx + i * C, by);
+          ctx.lineTo(bx + i * C, by + bh);
+        }
+        for (let i = 1; i < H - VIS; i++) {
+          ctx.moveTo(bx, by + i * C);
+          ctx.lineTo(bx + W * C, by + i * C);
+        }
+        ctx.stroke();
+        g.b.forEach(
+          (row, y) =>
+            y >= VIS &&
+            row.forEach((v, x) => v && cell(ctx, bx + x * C, by + (y - VIS) * C, COL[v])),
+        );
+        if (!g.dead) {
+          const p = g.p,
+            gy = g.ghostY();
+          SHAPES[p.t][p.r].forEach((row, i) =>
+            row.forEach((v, j) => {
+              if (!v) return;
+              const x = bx + (p.x + j) * C;
+              if (gy + i >= VIS) cell(ctx, x, by + (gy + i - VIS) * C, COL[p.t], 0.25);
+              if (p.y + i >= VIS) cell(ctx, x, by + (p.y + i - VIS) * C, COL[p.t]);
+            }),
+          );
+        }
+        const inc = g.incoming.reduce((a, b) => a + b, 0),
+          mh = Math.min(inc, 20) * C;
+        ctx.fillStyle = '#374151';
+        ctx.fillRect(ox, by, 8, bh);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(ox, by + bh - mh, 8, mh);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '11px system-ui';
+        ctx.fillText('HOLD', ox + 16, by + 10);
+        if (g.hold) {
+          ctx.globalAlpha = g.canHold ? 1 : 0.4;
+          mini(ctx, g.hold, ox + 16, by + 20);
+          ctx.globalAlpha = 1;
+        }
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillText('NEXT', bx + W * C + 10, by + 10);
+        g.q.slice(0, 5).forEach((t, i) => mini(ctx, t, bx + W * C + 10, by + 20 + i * 40));
+        ctx.fillText('SENT ' + g.sent, ox + 16, by + bh - 24);
+        if (g.b2b) {
+          ctx.fillStyle = '#fde047';
+          ctx.fillText('B2B', ox + 16, by + bh - 8);
+        }
+        if (g.msgT > 0) {
+          ctx.globalAlpha = Math.min(1, g.msgT);
+          ctx.fillStyle = g.msg.includes('T-SPIN') ? '#c084fc' : '#fde047';
+          ctx.font = 'bold 16px system-ui';
+          ctx.textAlign = 'center';
+          g.msg
+            .split('\n')
+            .forEach((l, i) => ctx.fillText(l, bx + (W * C) / 2, by + bh / 2 - 30 + i * 20));
+          ctx.globalAlpha = 1;
+        }
+        if (g.dead) {
+          ctx.fillStyle = 'rgba(0,0,0,.6)';
+          ctx.fillRect(bx, by, W * C, bh);
+        }
+      }
+
+      class Match {
+        constructor(cv, o = {}) {
+          this.ctx = cv.getContext('2d');
+          cv.width = 800;
+          cv.height = 516;
+          this.o = o;
+          this.keys = new Set();
+          this.run = false;
+          this.dir = 0;
+          this.das = 0;
+          this.aiT = 0;
+          this.aiDelay = o.aiDelay || 0.8;
+          this.winner = null;
+          this.me = new Game();
+          this.ai = new Game();
+          this.kd = (e) => {
+            if (e.code === 'Enter' && !this.run) return this.start();
+            if (!this.run || this.me.dead) return;
+            const g = this.me,
+              c = e.code;
+            if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space'].includes(c))
+              e.preventDefault();
+            this.keys.add(c);
+            if (e.repeat) return;
+            if (c === 'ArrowLeft' || c === 'ArrowRight') {
+              this.dir = c === 'ArrowLeft' ? -1 : 1;
+              this.das = 0.15;
+              g.move(this.dir);
+            } else if (c === 'ArrowUp' || c === 'KeyX') g.rotate(1);
+            else if (c === 'KeyZ') g.rotate(-1);
+            else if (c === 'Space') this.send(g.hardDrop(), this.ai);
+            else if (c === 'KeyC' || c === 'ShiftLeft') g.doHold();
+          };
+          this.ku = (e) => {
+            this.keys.delete(e.code);
+            if (
+              (e.code === 'ArrowLeft' && this.dir < 0) ||
+              (e.code === 'ArrowRight' && this.dir > 0)
+            )
+              this.dir = 0;
+          };
+          addEventListener('keydown', this.kd);
+          addEventListener('keyup', this.ku);
+          let last = performance.now();
+          const loop = (n) => {
+            const dt = Math.min(0.05, (n - last) / 1000);
+            last = n;
+            this.tick(dt);
+            this.raf = requestAnimationFrame(loop);
+          };
+          this.raf = requestAnimationFrame(loop);
+        }
+        start() {
+          this.me = new Game();
+          this.ai = new Game();
+          this.run = true;
+          this.aiT = 0;
+          this.dir = 0;
+          this.winner = null;
+          this.o.onStart && this.o.onStart();
+        }
+        destroy() {
+          cancelAnimationFrame(this.raf);
+          removeEventListener('keydown', this.kd);
+          removeEventListener('keyup', this.ku);
+        }
+        send(a, to) {
+          if (a) to.incoming.push(a);
+        }
+        tick(dt) {
+          const g = this.me;
+          if (this.run) {
+            if (this.dir) {
+              this.das -= dt;
+              while (this.das <= 0) {
+                g.move(this.dir);
+                this.das += 0.035;
+              }
+            }
+            this.send(g.update(dt, this.keys.has('ArrowDown')), this.ai);
+            this.ai.msgT -= dt;
+            this.aiT += dt;
+            if (this.aiT > this.aiDelay && !this.ai.dead) {
+              this.aiT = 0;
+              this.send(aiMove(this.ai), g);
+            }
+            if (g.dead || this.ai.dead) {
+              this.run = false;
+              this.winner = g.dead ? 'ai' : 'me';
+              this.o.onEnd && this.o.onEnd(this.winner);
+            }
+          }
+          const x = this.ctx;
+          x.clearRect(0, 0, 800, 516);
+          drawPlayer(x, g, 0, 'YOU');
+          drawPlayer(x, this.ai, 408, 'CPU');
+          if (!this.run) {
+            x.fillStyle = 'rgba(2,6,23,.7)';
+            x.fillRect(0, 0, 800, 516);
+            x.fillStyle = '#fff';
+            x.textAlign = 'center';
+            x.font = 'bold 28px system-ui';
+            x.fillText(
+              this.winner ? (this.winner === 'me' ? 'YOU WIN!' : 'CPU WINS') : 'TETRIS BATTLE',
+              400,
+              250,
+            );
+            x.font = '15px system-ui';
+            x.fillText('Press Enter to ' + (this.winner ? 'rematch' : 'start'), 400, 282);
+          }
+        }
+      }
+      const m = new Match(document.getElementById('c'), { aiDelay: 0.8 });
+      document.getElementById('s').onclick = () => {
+        m.start();
+        document.getElementById('s').blur();
+      };
+      document.getElementById('d').onchange = (e) => {
+        m.aiDelay = +e.target.value;
+        e.target.blur();
+      };
+    </script>
+  </body>
+</html>
